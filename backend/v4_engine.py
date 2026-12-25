@@ -591,29 +591,102 @@ def get_institutional_history(day, force=False):
     return d
 
 
+def _finmind_history(start, end):
+    """Fetch only the requested date range; never relabel a returned date."""
+    token = os.environ.get('FINMIND_TOKEN', '').strip()
+    headers = {'Authorization': 'Bearer ' + token} if token else {}
+    r = requests.get('https://api.finmindtrade.com/api/v4/data',
+        params={'dataset':'TaiwanOptionInstitutionalInvestors','data_id':'TXO',
+                'start_date':start.strftime('%Y-%m-%d'),'end_date':end.strftime('%Y-%m-%d')},
+        headers=headers, timeout=(5,30))
+    r.raise_for_status()
+    payload = r.json()
+    if str(payload.get('status')) != '200':
+        raise ValueError('FinMind API rejected request: ' + str(payload.get('msg','unknown'))[:150])
+    raw = pd.DataFrame(payload.get('data', []))
+    if raw.empty: raise ValueError('FinMind returned no records')
+    mapping = {'name':'ContractCode','date':'Date','call_put':'CallPut','institutional_investors':'Item',
+        'long_deal_volume':'TradingVolume(Long)','short_deal_volume':'TradingVolume(Short)',
+        'long_deal_amount':'TradingValue(Long)(Thousands)','short_deal_amount':'TradingValue(Short)(Thousands)',
+        'long_open_interest_balance_volume':'OpenInterest(Long)','short_open_interest_balance_volume':'OpenInterest(Short)',
+        'long_open_interest_balance_amount':'ContractValueofOpenInterest(Long)(Thousands)',
+        'short_open_interest_balance_amount':'ContractValueofOpenInterest(Short)(Thousands)'}
+    if not set(mapping).issubset(raw.columns): raise ValueError('FinMind schema mismatch')
+    raw = raw[list(mapping)].rename(columns=mapping)
+    raw = raw.loc[raw.ContractCode.eq('TXO')].copy()
+    for stem, suffix in [('TradingVolume',''),('TradingValue','(Thousands)'),('OpenInterest',''),('ContractValueofOpenInterest','(Thousands)')]:
+        l, sh = stem+'(Long)'+suffix, stem+'(Short)'+suffix
+        raw[l] = pd.to_numeric(raw[l],errors='coerce'); raw[sh] = pd.to_numeric(raw[sh],errors='coerce')
+        raw[stem+'(Net)'+suffix] = raw[l]-raw[sh]
+    result = {}
+    for day, group in raw.groupby('Date'):
+        dt = pd.Timestamp(day).normalize()
+        if start <= dt <= end:
+            ds = dt.strftime('%Y%m%d')
+            try: result[ds] = _institutional_records(group,ds)
+            except ValueError as exc: logging.warning('FinMind invalid date=%s: %s',ds,exc)
+    if not result: raise ValueError('FinMind returned no validated TXO dates')
+    logging.warning('FinMind validated dates=%d first=%s last=%s',len(result),min(result),max(result))
+    return result
+
+
 def institution_series(end_date,calendar_days=14,force=False):
     end=pd.Timestamp(end_date).normalize();start=end-pd.Timedelta(days=calendar_days)
-    # Collect 7 extra days for the first day's delta; holidays may need more.
-    frames=[];errors=[]
-    for dt in pd.date_range(start-pd.Timedelta(days=10),end):
-        if dt.weekday()>4:continue
+    dates=[dt for dt in pd.date_range(start-pd.Timedelta(days=10),end) if dt.weekday()<5]
+    frames=[];errors=[]; missing=[]; found={}
+    for dt in dates:
+        ds=dt.strftime('%Y%m%d'); path=ROOT/f'TXO_INSTITUTIONAL_{ds}.csv'
+        if not force:
+            if not path.exists(): restore_cloud_cache(path)
+            if path.exists():
+                try:
+                    found[ds]=_validate_institutional_rows(pd.read_csv(path,dtype={'Date':str}),ds)
+                    continue
+                except Exception as exc: logging.warning('Institutional cache invalid %s: %s',ds,exc)
+        missing.append(dt)
+    if missing:
         try:
-            d=get_institutional_history(dt, force=force).copy();d['date']=dt;frames.append(d)
+            batch=_finmind_history(min(missing),max(missing))
         except Exception as exc:
-            logging.warning('Institutional date failed date=%s type=%s reason=%s',
-                            dt.strftime('%Y-%m-%d'), type(exc).__name__, exc)
-            errors.append((dt.strftime('%Y-%m-%d'), str(exc)[:200]))
-    if not frames:
-        logging.error('Institutional history empty end=%s lookback=%d failed=%d samples=%s',
-                      end.date(), calendar_days, len(errors), errors[:3])
-        raise ValueError('No institutional history available; see Render logs for per-date failures')
+            logging.warning('FinMind range failed: %s',exc); batch={}
+        # Official OpenAPI is a snapshot: request once, and only accept its own date.
+        unresolved=[dt for dt in missing if dt.strftime('%Y%m%d') not in batch]
+        if unresolved:
+            try:
+                r=requests.get(API+'MarketDataOfMajorInstitutionalTradersDetailsOfCallsAndPutsBytheDate',timeout=(5,15));r.raise_for_status()
+                raw=pd.DataFrame(r.json())
+                for dt in unresolved:
+                    ds=dt.strftime('%Y%m%d')
+                    try: batch[ds]=_institutional_records(raw,ds)
+                    except ValueError: pass
+            except Exception as exc: logging.warning('Institutional snapshot failed: %s',exc)
+        for dt in missing:
+            ds=dt.strftime('%Y%m%d')
+            if ds not in batch:
+                errors.append((dt.strftime('%Y-%m-%d'),'No validated data (holiday or unavailable source)')); continue
+            d=batch[ds]; found[ds]=d
+            path=ROOT/f'TXO_INSTITUTIONAL_{ds}.csv'
+            import tempfile
+            with tempfile.NamedTemporaryFile(dir=ROOT,delete=False,suffix='.tmp') as tmp: temp=Path(tmp.name)
+            try:
+                d.to_csv(temp,index=False,encoding='utf-8-sig');temp.replace(path)
+            finally: temp.unlink(missing_ok=True)
+            save_cloud_cache(path)
+    for dt in dates:
+        ds=dt.strftime('%Y%m%d')
+        if ds in found:
+            d=found[ds].copy();d['date']=dt;frames.append(d)
+    if not any(start <= f['date'].iloc[0] <= end for f in frames):
+        raise ValueError('No institutional history in requested range; see Render logs')
     d=pd.concat(frames,ignore_index=True)
     d['ItemEnglish']=d.Item.map(ITEM_EN)
     d=d.sort_values(['CallPut','ItemEnglish','date'])
     for oi,delta in [('OpenInterest(Net)','Delta_OI'),('ContractValueofOpenInterest(Net)(Thousands)','Delta_OI_Value')]:
         d[delta]=d.groupby(['CallPut','ItemEnglish'])[oi].diff()
-    # Difference versus the previous *available trading date*; holidays are permitted.
-    # Missing source dates are listed in 'errors' and should be reviewed.
+    # Unknown weekday gaps may be holidays or missing data; never label a cross-gap difference daily.
+    prev=d.groupby(['CallPut','ItemEnglish'])['date'].shift()
+    gap=pd.Series([pd.notna(p) and any(x.weekday()<5 for x in pd.date_range(p+pd.Timedelta(days=1),t-pd.Timedelta(days=1))) for p,t in zip(prev,d.date)],index=d.index)
+    d.loc[gap,['Delta_OI','Delta_OI_Value']]=np.nan
     others=[]
     fields=['OpenInterest(Net)','TradingVolume(Net)','ContractValueofOpenInterest(Net)(Thousands)','TradingValue(Net)(Thousands)','Delta_OI','Delta_OI_Value']
     for (dt,cp),g in d.groupby(['date','CallPut']):
