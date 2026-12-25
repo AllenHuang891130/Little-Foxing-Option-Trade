@@ -509,6 +509,57 @@ def _parse_institutional_html(content, ds):
     raise ValueError(f'Institutional TXO table unavailable for {ds}')
 
 
+def _institutional_records(frame, ds):
+    """Normalize official API records or the 16-column Chinese download."""
+    frame = frame.copy()
+    frame.columns = [str(c).strip().lstrip('\ufeff') for c in frame.columns]
+    if not set(INST_FIELDS).issubset(frame.columns):
+        if len(frame.columns) != 16 or not all(any(k in c for c in frame.columns) for k in ('日期','契約','買賣權','身份')):
+            # Some releases use 身分 rather than 身份.
+            if len(frame.columns) != 16 or not all(any(k in c for c in frame.columns) for k in ('日期','契約','買賣權','身分')):
+                raise ValueError(f'Unrecognized institutional schema: {list(frame.columns)}')
+        frame.columns = INST_FIELDS
+    frame = frame[INST_FIELDS].copy()
+    frame['Date'] = frame['Date'].astype(str).str.strip().str.replace(r'[-/]', '', regex=True)
+    frame['ContractCode'] = frame['ContractCode'].astype(str).str.strip().str.replace('台','臺',regex=False)
+    frame = frame.loc[frame.Date.eq(ds) & frame.ContractCode.isin(['TXO','臺指選擇權','TAIEX Options'])].copy()
+    frame['ContractCode'] = '臺指選擇權'
+    frame['CallPut'] = frame.CallPut.astype(str).str.strip().str.upper().replace({'買權':'CALL','賣權':'PUT','C':'CALL','P':'PUT'})
+    frame['Item'] = frame.Item.astype(str).str.strip().replace({'外資':'外資及陸資','Foreign Investors':'外資及陸資','FINI':'外資及陸資','Investment Trusts':'投信','Investment Trust Companies':'投信','Dealers':'自營商'})
+    for c in INST_NUM: frame[c] = clean_num(frame[c])
+    return _validate_institutional_rows(frame, ds).reset_index(drop=True)
+
+
+def _institutional_download(ds):
+    dt = pd.Timestamp(ds).strftime('%Y/%m/%d')
+    errors = []
+    api = API + 'MarketDataOfMajorInstitutionalTradersDetailsOfCallsAndPutsBytheDate'
+    with requests.Session() as session:
+        session.headers.update({'User-Agent':'Mozilla/5.0'})
+        for source in ('openapi','csv','html'):
+            try:
+                if source == 'openapi':
+                    r = session.get(api, timeout=(5,15))
+                    logging.warning('Institutional source=%s date=%s status=%s',source,ds,r.status_code)
+                    r.raise_for_status()
+                    return _institutional_records(pd.DataFrame(r.json()),ds)
+                if source == 'csv':
+                    url = HIST + 'callsAndPutsDateDown'
+                    r = session.post(url,data={'queryStartDate':dt,'queryEndDate':dt,'commodityId':'TXO'},headers={'Referer':HIST+'callsAndPutsDateView'},timeout=(5,20))
+                    logging.warning('Institutional source=%s date=%s status=%s type=%s',source,ds,r.status_code,r.headers.get('Content-Type'))
+                    r.raise_for_status()
+                    return _institutional_records(read_csv_bytes(r.content),ds)
+                url = HIST + 'callsAndPutsDate'
+                form = session.get(url,timeout=(5,15)); form.raise_for_status()
+                r = session.post(url,data={'queryType':'','goDay':'','doQuery':'','dateaddcnt':'','queryDate':dt,'commodityId':'TXO','button':'送出查詢'},headers={'Referer':url},timeout=(5,20))
+                r.raise_for_status()
+                return _parse_institutional_html(r.content,ds)
+            except Exception as exc:
+                errors.append(f'{source}: {exc}')
+                logging.warning('Institutional source failed source=%s date=%s reason=%s',source,ds,exc)
+    raise ValueError(' | '.join(errors))
+
+
 def get_institutional_history(day, force=False):
     ds = pd.Timestamp(day).strftime('%Y%m%d')
     path = ROOT / f'TXO_INSTITUTIONAL_{ds}.csv'
@@ -525,23 +576,7 @@ def get_institutional_history(day, force=False):
             except (ValueError, KeyError, pd.errors.ParserError, OSError) as exc:
                 logging.warning('Institutional cache invalid date=%s reason=%s; refreshing', ds, exc)
 
-    url = HIST + 'callsAndPutsDate'
-    dt = pd.Timestamp(ds).strftime('%Y/%m/%d')
-    payload = {
-        'queryType': '', 'goDay': '', 'doQuery': '', 'dateaddcnt': '',
-        'queryDate': dt, 'commodityId': 'TXO', 'button': '送出查詢',
-    }
-    with requests.Session() as session:
-        session.headers.update({'User-Agent': 'Mozilla/5.0'})
-        form = session.get(url, timeout=(10, 30))
-        logging.info('Institutional GET date=%s status=%s type=%s bytes=%d',
-                     ds, form.status_code, form.headers.get('Content-Type', ''), len(form.content))
-        form.raise_for_status()
-        response = session.post(url, data=payload, headers={'Referer': url}, timeout=(10, 40))
-        logging.info('Institutional POST date=%s status=%s type=%s bytes=%d',
-                     ds, response.status_code, response.headers.get('Content-Type', ''), len(response.content))
-        response.raise_for_status()
-        d = _parse_institutional_html(response.content, ds)
+    d = _institutional_download(ds)
 
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = path.with_name(path.name + f'.{os.getpid()}.tmp')
