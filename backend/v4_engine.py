@@ -807,7 +807,19 @@ def normalize_session_fut(raw,ds,session):
 CACHE_VERSION = 'V5_MTX_FALLBACK_UNIFIED_DAY'
 
 
+from threading import RLock
+
+# Bound the number of locks even when callers request many different dates.
+_load_locks = [RLock() for _ in range(64)]
+
+
 def load_market_session(ds, session='day', force=False):
+    day = pd.Timestamp(ds).strftime("%Y%m%d")
+    with _load_locks[int(day) % len(_load_locks)]:
+        return _load_market_session(day, session, force)
+
+
+def _load_market_session(ds, session, force):
     import time
 
     ds = pd.Timestamp(ds).strftime('%Y%m%d')
@@ -916,7 +928,7 @@ def load_market_session(ds, session='day', force=False):
 
     if os.getenv("LF_SNAPSHOT_TRIAL") == "1":
         from sync_snapshot import requested_market, save
-        o = requested_market(ds, session)
+        o = requested_market(ds, session, force=force)
         save(ROOT, path.name, o, bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_SECRET_KEY")))
     else:
         ro, rf = historical_csv('opt', ds), historical_csv('fut', ds)
