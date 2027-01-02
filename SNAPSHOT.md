@@ -18,3 +18,9 @@ Render 測試服務 root backend，pip install -r requirements.txt，uvicorn ser
 ## Load Dates 缺檔測試（未部署）
 僅測試時同時設定 LF_SNAPSHOT_TRIAL=1、LF_HISTORY_TRIAL=1。超過七個日曆日的日期直接使用原歷史下載器。近七天先查官方快照，早於快照日期才轉歷史。七天只用於選擇來源，不代表支援七天回查。遇拒絕不轉其他來源。
 執行 python backend/check_load_dates.py 2026-12-31 會隔離本地目錄並清除測試程序的雲端設定。2027-01-02 本地真實 API 傳回 2816 筆、9 個到期選項，斷網重讀一致。2026-10-16 原歷史流程在 GET 表單已被拒絕 (403)，未能送出日期。新增分流後以模擬 403 確認只請求一次且不寫檔。未證實任意歷史回補，正式站與 Supabase 未變動。
+
+## 隨選查詢測試 2027-01-02
+僅針對手動 Load Dates，無排程。每個工作程序內相同日期依序查快取，試驗模式保留最近一組同日選擇權與期貨原始報表 60 秒供日夜盤共用。Force 重新抓取。HTTP 403 後同一來源暫停 300 秒，包括 Force。
+- python backend/check_concurrent_load.py 2026-12-31：空快取實際連線，兩次 Single 及一次 Day vs Night，均 200，總計一次 opt 和一次 fut。須使用官方最新報表日期。
+- python backend/check_load_denial.py：離線模擬 403，只確認拒絕後不重試、不寫檔。
+- 官方 dlOptDailyMarketView 實際 GET 回傳 HTTP 403、CF-Mitigated challenge。官方 swagger.json 回傳 200，行情端點未宣告日期參數。未取得 2026-10-16 歷史資料，仍不符合上線條件。
