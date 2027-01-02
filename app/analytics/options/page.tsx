@@ -415,7 +415,7 @@ export default function Options(){
   <h1 className="pagetitle">TXO / MTX Options Dashboard</h1>
   <p className="subtitle">Official TAIFEX data · Black-76 IV · MTX Tick Volume Profile</p>
   <div className="panel">
-   <h2>Analysis Settings</h2>
+   <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",flexWrap:"wrap"}}><h2>Analysis Settings</h2><a href="/analytics/data" style={{textDecoration:"underline",fontSize:14}}>Data Management · 資料管理</a></div>
    <div className="mode-tabs" role="group" aria-label="Analysis Mode">{modes.map(m=><button type="button" key={m.id} className={'mode-tab '+(mode===m.id?'selected':'')} aria-pressed={mode===m.id} onClick={()=>setMode(m.id)}>{m.label}</button>)}</div>
    <div className="fields">
     <label>{mode==='inst'?'Analysis Date':'Date 1 / Day Date'}<input type="date" value={s.date1} onChange={e=>{setSetting('date1',e.target.value);}}/></label>
