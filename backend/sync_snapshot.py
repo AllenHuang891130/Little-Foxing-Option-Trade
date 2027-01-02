@@ -100,3 +100,11 @@ if __name__ == "__main__":
     output = Path(tempfile.mkdtemp(prefix="lf-snapshot-"))
     print(output)
     run(download, output, args.publish, args.night_only)
+
+
+def requested_market(ds, session):
+    options = download("opt")
+    actual = report_date(options)
+    if actual != ds:
+        raise ValueError(f"Missing {ds} {session}. Official options snapshot is {actual}.")
+    return market(options, download("fut"), session)[1]
