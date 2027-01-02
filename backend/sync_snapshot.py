@@ -1,5 +1,6 @@
 """Capture official daily reports. Default to a fresh local directory."""
 import argparse
+import os
 import logging
 from pathlib import Path
 import tempfile
@@ -37,6 +38,12 @@ def market(options, futures, session):
     if "Last" not in options:
         options = options.rename(columns={"Close": "Last"}, errors="raise")
     data = engine.calculate_session(options, futures, day, session)
+    return validate_market(data, day, session)
+
+
+def validate_market(data, day, session):
+    if data.empty or not data.date.dt.strftime("%Y%m%d").eq(day).all():
+        raise ValueError(f"Unexpected market date for {day}")
     keys = ["expiry", "strike", "cp"]
     if data.duplicated(keys).any() or data[keys + ["volume", "F"]].isna().any().any():
         raise ValueError("Duplicate or incomplete TXO data")
@@ -103,8 +110,30 @@ if __name__ == "__main__":
 
 
 def requested_market(ds, session):
+    if os.getenv("LF_HISTORY_TRIAL") == "1":
+        # Route older dates directly to the existing historical downloader.
+        # Never fall through to another source on denial.
+        today = pd.Timestamp.now(tz="Asia/Taipei").date()
+        if (today - pd.Timestamp(ds).date()).days > 7:
+            return historical_market(ds, session)
     options = download("opt")
     actual = report_date(options)
     if actual != ds:
+        if actual > ds and os.getenv("LF_HISTORY_TRIAL") == "1":
+            return historical_market(ds, session)
         raise ValueError(f"Missing {ds} {session}. Official options snapshot is {actual}.")
     return market(options, download("fut"), session)[1]
+
+
+def historical_market(ds, session):
+    try:
+        options = engine.historical_csv("opt", ds)
+        futures = engine.historical_csv("fut", ds)
+        for frame in (options, futures):
+            dates = engine.pick(frame, "交易日期").astype(str).str.strip().str.replace(r"[-/]", "", regex=True)
+            if frame.empty or not dates.eq(ds).all():
+                raise ValueError("Date mismatch in historical CSV")
+        data = engine.calculate_session(options, futures, ds, session)
+        return validate_market(data, ds, session)[1]
+    except (RuntimeError, ValueError, requests.RequestException) as exc:
+        raise ValueError(f"Missing {ds} {session}. TAIFEX historical download failed: {exc}") from exc
