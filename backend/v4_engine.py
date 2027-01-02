@@ -889,60 +889,9 @@ def load_market_session(ds, session='day', force=False):
     # Historical CSV includes both 一般 and 盤後 rows.
     ro, rf = historical_csv('opt', ds), historical_csv('fut', ds)
 
-    o = normalize_session_opt(ro, ds, session)
-    f = normalize_session_fut(rf, ds, session)
+    o = calculate_session(ro, rf, ds, session)
 
-    o = assign_mtx_forward(o, f, ds)
-
-    o['moneyness'] = o['strike'] / o['F'] - 1
-
-    # =====================================================
-    # 4. Preserve original day/night pricing rules
-    # =====================================================
-    if session == 'night':
-        mid = (o['bid'] + o['ask']) / 2
-
-        o['price'] = o['last'].where(
-            o['last'] > 0,
-            mid.where(
-                (o['bid'] > 0)
-                & (o['ask'] > 0)
-                & (o['ask'] >= o['bid'])
-            )
-        )
-
-        # Night OI is not directly comparable to day OI.
-        o['oi'] = np.nan
-
-    else:
-        o['price'] = o['settle'].where(
-            o['settle'] > 0,
-            o['last']
-        )
-
-    # =====================================================
-    # 5. Calculate IV for newly downloaded data
-    # =====================================================
-    o = recalculate_iv(o)
-
-    o['OTM'] = np.where(
-        o.cp.eq('Call'),
-        o.strike >= o.F,
-        o.strike <= o.F
-    )
-
-    logging.warning(
-        "[PERF] TAIFEX processing + IV: %.2f sec",
-        time.perf_counter() - t0
-    )
-
-    # =====================================================
-    # 6. Save locally and upload to Supabase
-    # =====================================================
     t0 = time.perf_counter()
-
-    o['cache_version'] = CACHE_VERSION
-
     o.to_csv(
         path,
         index=False,
@@ -1017,3 +966,50 @@ def day_night_comparison(day,night,exp,rng=.06):
     print('Forward Day / Night:',round(F1,2),round(F2,2));display(pd.DataFrame(rows))
     print('Night IV: closing price or valid bid/ask midpoint. Night OI delta only if valid and comparable.')
     print('DTE uses calendar days, not intraday time-to-expiry precision.')
+
+
+def calculate_session(ro, rf, ds, session):
+    o = normalize_session_opt(ro, ds, session)
+    f = normalize_session_fut(rf, ds, session)
+
+    o = assign_mtx_forward(o, f, ds)
+
+    o['moneyness'] = o['strike'] / o['F'] - 1
+
+    # =====================================================
+    # 4. Preserve original day/night pricing rules
+    # =====================================================
+    if session == 'night':
+        mid = (o['bid'] + o['ask']) / 2
+
+        o['price'] = o['last'].where(
+            o['last'] > 0,
+            mid.where(
+                (o['bid'] > 0)
+                & (o['ask'] > 0)
+                & (o['ask'] >= o['bid'])
+            )
+        )
+
+        # Night OI is not directly comparable to day OI.
+        o['oi'] = np.nan
+
+    else:
+        o['price'] = o['settle'].where(
+            o['settle'] > 0,
+            o['last']
+        )
+
+    # =====================================================
+    # 5. Calculate IV for newly downloaded data
+    # =====================================================
+    o = recalculate_iv(o)
+
+    o['OTM'] = np.where(
+        o.cp.eq('Call'),
+        o.strike >= o.F,
+        o.strike <= o.F
+    )
+
+    o['cache_version'] = CACHE_VERSION
+    return o
