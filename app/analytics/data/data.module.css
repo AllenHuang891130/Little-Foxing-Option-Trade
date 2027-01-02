@@ -1,0 +1,20 @@
+.page{max-width:960px;margin:auto;color:#292921;line-height:1.6}
+.page a{display:inline-flex;align-items:center;gap:6px;margin-bottom:24px;color:#71502d}
+.page section{padding:clamp(16px,3vw,32px);margin-top:22px}
+.page h2{font-size:21px;margin:18px 0 8px}
+.page p,.page li{font-size:14px;color:#605b50;margin:12px 0;overflow-wrap:anywhere}
+.page label{font-size:14px;display:grid;gap:6px;max-width:350px}
+.page input:not([hidden]){border:1px solid #cec7ba;border-radius:6px;padding:10px;background:#fffdf8;color:#262520;min-width:0;font-size:16px}
+.page button{cursor:pointer;font:inherit}
+.page button:disabled{opacity:.55;cursor:default}
+.drop{display:flex;width:100%;align-items:center;flex-direction:column;text-align:center;padding:28px 12px;gap:6px;color:#4a3824;background:#faf6ed;border:1px dashed #a48960;border-radius:10px}
+.drop[data-active=true],.drop:hover{background:#eee3cd}
+.drop span{font-size:13px}
+.action{background:#242b2b;color:white;border:0;border-radius:7px;padding:10px 18px}
+.range{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
+.scroll{max-height:440px;overflow:auto}
+.page table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+.page th,.page td{white-space:nowrap;padding:10px 12px;text-align:left;border-bottom:1px solid #e6e0d4}
+.page th{position:sticky;top:0;background:#eee8dd}
+.page td[data-ok=true]{color:#196240}
+.page td[data-ok=false]{color:#934324}
