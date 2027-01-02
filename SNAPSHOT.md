@@ -11,3 +11,6 @@ Render 測試服務 root backend，pip install -r requirements.txt，uvicorn ser
 僅在測試環境設定 LF_SNAPSHOT_TRIAL=1，無需開啟排程。請使用空白 TAIFEX_DATA_DIR 和空白 Supabase 環境變數，或獨立測試庫。正常讀取依序為本地、雲端、官方每日報表。測試模式跳過歷史表單，缺少日期會回報錯誤。Force 略過快取，只能取得官方快照當天，雲端同名檔案不覆蓋。停用時移除變數。
 安裝 httpx 後執行 python backend/check_live.py YYYY-MM-DD，填入官方報表日。此測試使用臨時空目錄，會查詢日夜盤、Gamma 及法人。固定反例 2025-12-31 預期為缺少的舊日期。
 2027-01-02 隔離環境實測報表日期 2026-12-31，日盤 2816 筆、夜盤 2780 筆、法人 6 筆。日夜盤及 Gamma 查詢四個端點成功。尚未驗證正式部署。不要將兩日快照視為完整法人歷史。
+
+## Render 隔離驗收未通過（2027-01-02）
+修復分支 204ebfa，Oregon Free，Python 3.14.10，空快取，無 Supabase。建置成功後在 Render 執行 python -u check_live.py 2026-12-31。20:12:47 台北時間，GET https://openapi.taifex.com.tw/v1/DailyMarketReportOpt 回應 HTTP 403，FastAPI TestClient POST /expiries 回應 422，測試停止。後續期貨、法人及 Gamma 未執行。未取得回應標頭與本文，不能斷定 Cloudflare 挑戰或 IP 封鎖。測試服務已暫停。正式服務未更新。暫勿合併或啟用排程，須確認官方允許的歷史介接方式及 Render 可用性。
