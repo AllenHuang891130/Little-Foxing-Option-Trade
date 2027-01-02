@@ -1,5 +1,7 @@
 """Capture official daily reports. Default to a fresh local directory."""
 import argparse
+import time
+from threading import Lock
 import os
 import logging
 from pathlib import Path
@@ -109,31 +111,72 @@ if __name__ == "__main__":
     run(download, output, args.publish, args.night_only)
 
 
-def requested_market(ds, session):
+# Keep at most one date in memory. Both official reports contain day and night.
+_pair = None
+_pair_lock = Lock()
+_blocked = {}
+
+
+def requested_market(ds, session, force=False):
+    global _pair
+    key = (engine.ROOT, ds, os.getenv("LF_HISTORY_TRIAL"))
+    with _pair_lock:
+        now = time.monotonic()
+        if not force and _pair and _pair[0] == key and now < _pair[1]:
+            options, futures, historical = _pair[2]
+        else:
+            if force and _pair and _pair[0] == key:
+                _pair = None
+            try:
+                options, futures, historical = _fetch_pair(ds)
+            except requests.HTTPError as exc:
+                raise ValueError(f"Missing {ds} {session}. TAIFEX HTTP {exc.response.status_code}") from exc
+            _pair = (key, time.monotonic() + 60, (options, futures, historical))
+    if historical:
+        data = engine.calculate_session(options, futures, ds, session)
+        return validate_market(data, ds, session)[1]
+    return market(options, futures, session)[1]
+
+
+def _source(name, fetch):
+    if time.monotonic() < _blocked.get(name, 0):
+        raise ValueError(f"TAIFEX {name}: HTTP 403, requests paused")
+    try:
+        return fetch()
+    except (requests.HTTPError, ValueError) as exc:
+        cause = exc.__cause__ or exc
+        if getattr(getattr(cause, "response", None), "status_code", None) == 403:
+            _blocked[name] = time.monotonic() + 300
+        raise
+
+
+def _fetch_pair(ds):
     if os.getenv("LF_HISTORY_TRIAL") == "1":
         # Route older dates directly to the existing historical downloader.
         # Never fall through to another source on denial.
         today = pd.Timestamp.now(tz="Asia/Taipei").date()
         if (today - pd.Timestamp(ds).date()).days > 7:
-            return historical_market(ds, session)
-    options = download("opt")
+            return _historical_pair(ds)
+    options = _source("daily options", lambda: download("opt"))
     actual = report_date(options)
     if actual != ds:
         if actual > ds and os.getenv("LF_HISTORY_TRIAL") == "1":
-            return historical_market(ds, session)
-        raise ValueError(f"Missing {ds} {session}. Official options snapshot is {actual}.")
-    return market(options, download("fut"), session)[1]
+            return _historical_pair(ds)
+        raise ValueError(f"Missing {ds}. Official options snapshot is {actual}.")
+    futures = _source("daily futures", lambda: download("fut"))
+    if report_date(futures) != ds:
+        raise ValueError(f"Missing {ds}. Futures date mismatch")
+    return options, futures, False
 
 
-def historical_market(ds, session):
+def _historical_pair(ds):
     try:
-        options = engine.historical_csv("opt", ds)
-        futures = engine.historical_csv("fut", ds)
+        options = _source("historical options", lambda: engine.historical_csv("opt", ds))
+        futures = _source("historical futures", lambda: engine.historical_csv("fut", ds))
         for frame in (options, futures):
             dates = engine.pick(frame, "交易日期").astype(str).str.strip().str.replace(r"[-/]", "", regex=True)
             if frame.empty or not dates.eq(ds).all():
                 raise ValueError("Date mismatch in historical CSV")
-        data = engine.calculate_session(options, futures, ds, session)
-        return validate_market(data, ds, session)[1]
+        return options, futures, True
     except (RuntimeError, ValueError, requests.RequestException) as exc:
-        raise ValueError(f"Missing {ds} {session}. TAIFEX historical download failed: {exc}") from exc
+        raise ValueError(f"Missing {ds}. TAIFEX historical download failed: {exc}") from exc
