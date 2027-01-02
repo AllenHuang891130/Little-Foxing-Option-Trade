@@ -14,3 +14,7 @@ Render 測試服務 root backend，pip install -r requirements.txt，uvicorn ser
 
 ## Render 隔離驗收未通過（2027-01-02）
 修復分支 204ebfa，Oregon Free，Python 3.14.10，空快取，無 Supabase。建置成功後在 Render 執行 python -u check_live.py 2026-12-31。20:12:47 台北時間，GET https://openapi.taifex.com.tw/v1/DailyMarketReportOpt 回應 HTTP 403，FastAPI TestClient POST /expiries 回應 422，測試停止。後續期貨、法人及 Gamma 未執行。未取得回應標頭與本文，不能斷定 Cloudflare 挑戰或 IP 封鎖。測試服務已暫停。正式服務未更新。暫勿合併或啟用排程，須確認官方允許的歷史介接方式及 Render 可用性。
+
+## Load Dates 缺檔測試（未部署）
+僅測試時同時設定 LF_SNAPSHOT_TRIAL=1、LF_HISTORY_TRIAL=1。超過七個日曆日的日期直接使用原歷史下載器。近七天先查官方快照，早於快照日期才轉歷史。七天只用於選擇來源，不代表支援七天回查。遇拒絕不轉其他來源。
+執行 python backend/check_load_dates.py 2026-12-31 會隔離本地目錄並清除測試程序的雲端設定。2027-01-02 本地真實 API 傳回 2816 筆、9 個到期選項，斷網重讀一致。2026-10-16 原歷史流程在 GET 表單已被拒絕 (403)，未能送出日期。新增分流後以模擬 403 確認只請求一次且不寫檔。未證實任意歷史回補，正式站與 Supabase 未變動。
