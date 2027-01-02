@@ -6,3 +6,8 @@ python backend/sync_snapshot.py 僅下載至新暫存目錄。手動 Actions 同
 先在測試 repo 預設分支使用獨立 Supabase 專案，建立私有 taifex-cache，設定 Actions secrets SUPABASE_URL、SUPABASE_SECRET_KEY。確認日期、完整性與到期日後設 Actions variable LF_SYNC_ENABLED=true。台北 07:00 僅夜盤，16:00、19:30、22:00 全部，實際時間可能延遲。先不要接正式庫。
 Render 測試服務 root backend，pip install -r requirements.txt，uvicorn server:app --host 0.0.0.0 --port $PORT，沿用原環境但換成測試庫密鑰。測試 force=false。force=true 仍可能遇到歷史下載 403。
 回滾先停用 workflow，還原前一版 Render 部署與環境，撤回分支修改。已新增的物件不會自動消失，按紀錄隔離有疑義的新檔，保留原快取。
+
+## 隔離測試 Load Dates
+僅在測試環境設定 LF_SNAPSHOT_TRIAL=1，無需開啟排程。請使用空白 TAIFEX_DATA_DIR 和空白 Supabase 環境變數，或獨立測試庫。正常讀取依序為本地、雲端、官方每日報表。測試模式跳過歷史表單，缺少日期會回報錯誤。Force 略過快取，只能取得官方快照當天，雲端同名檔案不覆蓋。停用時移除變數。
+安裝 httpx 後執行 python backend/check_live.py YYYY-MM-DD，填入官方報表日。此測試使用臨時空目錄，會查詢日夜盤、Gamma 及法人。固定反例 2025-12-31 預期為缺少的舊日期。
+2027-01-02 隔離環境實測報表日期 2026-12-31，日盤 2816 筆、夜盤 2780 筆、法人 6 筆。日夜盤及 Gamma 查詢四個端點成功。尚未驗證正式部署。不要將兩日快照視為完整法人歷史。
