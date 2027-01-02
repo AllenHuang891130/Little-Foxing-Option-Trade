@@ -30,7 +30,8 @@ def restore_cloud_cache(path, force=False):
     """Restore a CSV from Supabase when local cache is absent."""
     path = Path(path)
 
-    if force or path.exists() or not CLOUD_CACHE_AVAILABLE:
+    if (force or path.exists() or not CLOUD_CACHE_AVAILABLE or
+            not os.getenv("SUPABASE_URL") or not os.getenv("SUPABASE_SECRET_KEY")):
         return False
 
     try:
@@ -62,7 +63,7 @@ def save_cloud_cache(path):
 RF=0.015
 API='https://openapi.taifex.com.tw/v1/'
 HIST='https://www.taifex.com.tw/cht/3/'
-SESSION=requests.Session(); SESSION.headers.update({'User-Agent':'Mozilla/5.0','Accept':'*/*'})
+SESSION=requests.Session()
 def display(*args,**kwargs):
     pass
 
@@ -189,7 +190,6 @@ def historical_csv(kind, ds):
         try:
             with requests.Session() as s:
                 s.headers.update({
-                    "User-Agent": "Mozilla/5.0",
                     "Accept": "text/csv,text/html,*/*",
                 })
 
@@ -241,6 +241,9 @@ def historical_csv(kind, ds):
                 return raw
 
         except (RequestException, ValueError) as exc:
+            response = getattr(exc, "response", None)
+            if response is not None and 400 <= response.status_code < 500:
+                raise ValueError(f"TAIFEX {kind} {ds}: HTTP {response.status_code}, retry-after={response.headers.get('Retry-After')}") from exc
             last_error = exc
             logging.warning(
                 "TAIFEX download failed: kind=%s date=%s "
@@ -535,7 +538,6 @@ def _institutional_download(ds):
     errors = []
     api = API + 'MarketDataOfMajorInstitutionalTradersDetailsOfCallsAndPutsBytheDate'
     with requests.Session() as session:
-        session.headers.update({'User-Agent':'Mozilla/5.0'})
         for base in (HIST, 'https://www.taifex.com.tw/enl/eng3/'):
             try:
                 url = base + 'callsAndPutsDateDown'
@@ -553,7 +555,7 @@ def _institutional_download(ds):
     raise ValueError(' | '.join(errors))
 
 
-def get_institutional_history(day, force=False):
+def get_institutional_history(day, force=False, *, snapshot_fetch=None):
     ds = pd.Timestamp(day).strftime('%Y%m%d')
     path = ROOT / f'TXO_INSTITUTIONAL_{ds}.csv'
 
@@ -569,6 +571,15 @@ def get_institutional_history(day, force=False):
             except (ValueError, KeyError, pd.errors.ParserError, OSError) as exc:
                 logging.warning('Institutional cache invalid date=%s reason=%s; refreshing', ds, exc)
 
+    if os.getenv("LF_SNAPSHOT_TRIAL") == "1":
+        from sync_snapshot import download, report_date, save
+        raw = (snapshot_fetch or download)("inst")
+        actual = report_date(raw)
+        if actual != ds:
+            raise ValueError(f"Missing {ds}. Official institutional snapshot is {actual}.")
+        d = _institutional_records(raw, ds)
+        save(ROOT, path.name, d, bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_SECRET_KEY")))
+        return d
     d = _institutional_download(ds)
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -588,10 +599,26 @@ def institution_series(end_date,calendar_days=14,force=False):
     end=pd.Timestamp(end_date).normalize();start=end-pd.Timedelta(days=calendar_days)
     # Collect 7 extra days for the first day's delta; holidays may need more.
     frames=[];errors=[]
+    snapshot_fetch = None
+    if os.getenv("LF_SNAPSHOT_TRIAL") == "1":
+        from sync_snapshot import download
+        # One attempt per range, including failed downloads. Cache hits skip it.
+        batch = {}
+        def snapshot_fetch(kind):
+            if kind not in batch:
+                try:
+                    batch[kind] = download(kind)
+                except Exception as exc:
+                    batch[kind] = str(exc)
+            if isinstance(batch[kind], str):
+                raise ValueError(batch[kind])
+            return batch[kind]
     for dt in pd.date_range(start-pd.Timedelta(days=10),end):
         if dt.weekday()>4:continue
         try:
-            d=get_institutional_history(dt, force=force).copy();d['date']=dt;frames.append(d)
+            d = get_institutional_history(dt, force=force, snapshot_fetch=snapshot_fetch).copy()
+            d['date'] = dt
+            frames.append(d)
         except Exception as exc:
             logging.warning('Institutional date failed date=%s type=%s reason=%s',
                             dt.strftime('%Y-%m-%d'), type(exc).__name__, exc)
@@ -820,10 +847,11 @@ def load_market_session(ds, session='day', force=False):
         t0 = time.perf_counter()
 
         d = pd.read_csv(path, dtype={'expiry': str})
-        if ('cache_version' not in d.columns or
+        if (d.empty or 'date' not in d or
+                not pd.to_datetime(d.date.astype(str), errors='coerce').dt.strftime('%Y%m%d').eq(ds).all() or
+                'cache_version' not in d.columns or
                 not d['cache_version'].eq(CACHE_VERSION).all()):
             logging.warning('[CACHE] Version mismatch, rebuilding: %s', path.name)
-            path.unlink(missing_ok=True)
             return load_market_session(ds, session=session, force=True)
 
 
@@ -886,19 +914,16 @@ def load_market_session(ds, session='day', force=False):
 
     t0 = time.perf_counter()
 
-    # Historical CSV includes both 一般 and 盤後 rows.
-    ro, rf = historical_csv('opt', ds), historical_csv('fut', ds)
-
-    o = calculate_session(ro, rf, ds, session)
-
-    t0 = time.perf_counter()
-    o.to_csv(
-        path,
-        index=False,
-        encoding='utf-8-sig'
-    )
-
-    save_cloud_cache(path)
+    if os.getenv("LF_SNAPSHOT_TRIAL") == "1":
+        from sync_snapshot import requested_market, save
+        o = requested_market(ds, session)
+        save(ROOT, path.name, o, bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_SECRET_KEY")))
+    else:
+        ro, rf = historical_csv('opt', ds), historical_csv('fut', ds)
+        o = calculate_session(ro, rf, ds, session)
+        from sync_snapshot import save
+        save(ROOT, path.name, o, False)
+        save_cloud_cache(path)
 
     logging.warning(
         "[PERF] CSV save + cloud upload: %.2f sec",
