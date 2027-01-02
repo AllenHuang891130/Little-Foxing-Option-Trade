@@ -1091,3 +1091,45 @@ def gamma_analyze(q: GammaQuery):
     except Exception as exc:
         logging.exception('Gamma analysis failed')
         raise HTTPException(422, str(exc)) from exc
+
+
+# Manual market-data administration. Reuse the existing private admin gate.
+import data_import as imports
+from threading import Lock
+import zipfile
+_import_lock = Lock()
+
+
+@app.get("/data/inventory")
+def data_inventory(start: date, end: date, x_research_password: str | None = Header(default=None)):
+    verify_research_password(x_research_password)
+    try:
+        return {"rows": imports.inventory(start, end)}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, "雲端清單讀取失敗，請檢查 Storage 連線與權限") from exc
+
+
+@app.post("/data/import")
+def import_reports(files: list[UploadFile] = File(...), token: str = Form(""),
+                   x_research_password: str | None = Header(default=None)):
+    verify_research_password(x_research_password)
+    if not _import_lock.acquire(blocking=False):
+        raise HTTPException(409, "另一批檔案正在處理，請稍後再試")
+    try:
+        if len(files) > 16:
+            raise ValueError("每批最多 16 個檔案")
+        remaining = imports.LIMIT
+        batch = []
+        for file in files:
+            raw = file.file.read(remaining + 1)
+            if not raw or len(raw) > remaining:
+                raise ValueError("請確認檔案非空且總大小不超過 24 MB")
+            remaining -= len(raw)
+            batch.append(raw)
+        return imports.process(batch, token)
+    except (ValueError, zipfile.BadZipFile, KeyError, RuntimeError) as exc:
+        raise HTTPException(422, str(exc)[:240]) from exc
+    finally:
+        _import_lock.release()
